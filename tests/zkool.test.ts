@@ -52,6 +52,18 @@ describe("ZkoolChainAdapter", () => {
     assert.deepEqual((pay.variables.payment as { recipients: unknown[] }).recipients, [{ address: recipient, amount: "0.01000000", memo }]);
   });
 
+  // An amount that is not a whole number of zatoshis would be rounded by
+  // toFixed(8): under one zatoshi it becomes "0.00000000", a zero payment the
+  // policy never meant, and any rounding sends a sum the policy did not check.
+  it("refuses an amount that is not a whole number of zatoshis, before touching the wallet", async () => {
+    for (const amountZec of [1e-9, 0.000000004, 0.123456789, 1e21]) {
+      const calls: Call[] = [];
+      const chain = new ZkoolChainAdapter({ network: "testnet", url: "http://127.0.0.1:8010", account: 2, runner: runner(UTEST, calls) });
+      await assert.rejects(() => chain.pay({ amountZec, recipient: UTEST }), /zatoshi/, String(amountZec));
+      assert.equal(calls.length, 0, String(amountZec));
+    }
+  });
+
   it("refuses an account id that is not a positive integer", () => {
     for (const account of [0, -1, 1.5, Number.NaN, 2 ** 40]) {
       assert.throws(() => new ZkoolChainAdapter({ network: "testnet", account }), /ZKOOL_ACCOUNT/);

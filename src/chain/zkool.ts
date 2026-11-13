@@ -3,6 +3,9 @@ import type { ChainAdapter } from "./types.js";
 import type { PaymentReceipt, PaymentRequest } from "../types.js";
 import { assertTestnetAddress, NetworkError } from "./network.js";
 
+/** 21 million ZEC, the most any Zcash amount can be. */
+const MAX_MONEY_ZATS = 21_000_000 * 1e8;
+
 export const ZEXPLORER_TESTNET = "https://zexplorer.app/testnet/tx/";
 
 /**
@@ -84,12 +87,18 @@ export class ZkoolChainAdapter implements ChainAdapter {
     if (!Number.isFinite(req.amountZec) || req.amountZec <= 0) {
       throw new Error("Amount must be positive");
     }
+    // zkool takes 8 decimal places; anything finer would be rounded into a sum
+    // the policy never checked (under one zatoshi, a zero payment).
+    const zats = Math.round(req.amountZec * 1e8);
+    if (zats < 1 || zats > MAX_MONEY_ZATS || Math.abs(req.amountZec * 1e8 - zats) > 1e-6) {
+      throw new Error("Amount must be a whole number of zatoshis (at most 8 decimal places), between 1 zatoshi and 21 million ZEC");
+    }
     await this.ownAddress();
     await this.runner(this.url, "mutation($accounts: [Int!]!) { synchronize(idAccounts: $accounts, fast: false) }", {
       accounts: [this.account],
     });
     const payment = {
-      recipients: [{ address: req.recipient, amount: req.amountZec.toFixed(8), memo: req.memo ?? "" }],
+      recipients: [{ address: req.recipient, amount: (zats / 1e8).toFixed(8), memo: req.memo ?? "" }],
       confirmations: 1,
     };
     const data = (await this.runner(this.url, "mutation($account: Int!, $payment: Payment!) { pay(idAccount: $account, payment: $payment) }", {
