@@ -11,6 +11,16 @@ function envOr<T>(key: string, fallback: T, parse: (v: string) => T): T {
 
 const KNOWN_MODES = ["mock", "live", "testnet", "zkool"];
 
+/** ZKOOL_ACCOUNT is zkool_graphql's account id: a positive i32, written as plain digits. */
+function parseZkoolAccount(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const account = /^[0-9]+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(account) || account < 1 || account > 2 ** 31 - 1) {
+    throw new Error(`ZKOOL_ACCOUNT must be a positive integer, got "${raw}"`);
+  }
+  return account;
+}
+
 export function loadConfig(cwd = process.cwd()): Config {
   const yamlPath = resolve(cwd, "config/default.yaml");
   let fromFile: Partial<{
@@ -53,7 +63,7 @@ export function loadConfig(cwd = process.cwd()): Config {
     chainNetwork: rawMode === "testnet" || rawMode === "zkool" ? "testnet" : undefined,
     chainBackend: rawMode === "zkool" ? "zkool" : "zingo",
     zkoolUrl: process.env.ZKOOL_URL,
-    zkoolAccount: process.env.ZKOOL_ACCOUNT ? Number(process.env.ZKOOL_ACCOUNT) : undefined,
+    zkoolAccount: parseZkoolAccount(process.env.ZKOOL_ACCOUNT),
     zingoBin: process.env.ZINGO_BIN,
     zingoDataDir: process.env.ZINGO_DATA_DIR,
     lightwalletd: process.env.LIGHTWALLETD_URL,

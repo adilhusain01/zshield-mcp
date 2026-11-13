@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 
-const KEYS = ["CHAIN_MODE", "SPENDING_CAP_ZEC"];
+const KEYS = ["CHAIN_MODE", "SPENDING_CAP_ZEC", "ZKOOL_ACCOUNT"];
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 const emptyDir = () => mkdtempSync(join(tmpdir(), "zshield-cfg-"));
 
@@ -38,5 +38,14 @@ describe("loadConfig", () => {
     delete process.env.CHAIN_MODE;
     process.env.SPENDING_CAP_ZEC = "abc";
     assert.throws(() => loadConfig(emptyDir()), /SPENDING_CAP_ZEC/);
+  });
+  it("reads ZKOOL_ACCOUNT as a positive integer and refuses anything else", () => {
+    process.env.CHAIN_MODE = "zkool";
+    process.env.ZKOOL_ACCOUNT = "3";
+    assert.equal(loadConfig(emptyDir()).zkoolAccount, 3);
+    for (const bad of ["abc", "0", "-1", "1.5", "1e3", " ", "2147483648"]) {
+      process.env.ZKOOL_ACCOUNT = bad;
+      assert.throws(() => loadConfig(emptyDir()), /ZKOOL_ACCOUNT/, bad);
+    }
   });
 });

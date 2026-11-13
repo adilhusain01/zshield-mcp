@@ -5,19 +5,35 @@ import { assertTestnetAddress, NetworkError } from "./network.js";
 
 export const ZEXPLORER_TESTNET = "https://zexplorer.app/testnet/tx/";
 
-/** Posts one GraphQL query and returns the data. Injectable for tests. */
-export type GraphqlRunner = (url: string, query: string) => Promise<unknown>;
+/**
+ * Posts one GraphQL query with its variables and returns the data. Injectable
+ * for tests. Every value goes in `variables`, never into the query text: the
+ * recipient and memo come from the agent, and a quote in either could
+ * otherwise add a recipient or change the amount past the policy cap.
+ */
+export type GraphqlRunner = (url: string, query: string, variables: Record<string, unknown>) => Promise<unknown>;
 
-export const defaultGraphqlRunner: GraphqlRunner = async (url, query) => {
-  const res = await fetch(`${url.replace(/\/$/, "")}/graphql`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ query }),
-  });
-  const body = (await res.json()) as { data?: unknown; errors?: { message: string }[] };
-  if (body.errors?.length) throw new Error(`zkool_graphql: ${body.errors.map((e) => e.message).join("; ")}`);
-  return body.data;
-};
+/** zkool_graphql's account ids are i32. */
+export const MAX_ZKOOL_ACCOUNT = 2 ** 31 - 1;
+
+export function createGraphqlRunner(opts: { fetch?: typeof globalThis.fetch; timeoutMs?: number } = {}): GraphqlRunner {
+  const send = opts.fetch ?? globalThis.fetch;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  return async (url, query, variables) => {
+    const res = await send(`${url.replace(/\/$/, "")}/graphql`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`zkool_graphql answered ${res.status} ${res.statusText}`.trim());
+    const body = (await res.json()) as { data?: unknown; errors?: { message: string }[] };
+    if (body.errors?.length) throw new Error(`zkool_graphql: ${body.errors.map((e) => e.message).join("; ")}`);
+    return body.data;
+  };
+}
+
+export const defaultGraphqlRunner: GraphqlRunner = createGraphqlRunner();
 
 export interface ZkoolOptions {
   network: string | undefined;
@@ -44,12 +60,17 @@ export class ZkoolChainAdapter implements ChainAdapter {
     }
     this.url = opts.url ?? "http://127.0.0.1:8000";
     this.account = opts.account ?? 1;
+    if (!Number.isInteger(this.account) || this.account < 1 || this.account > MAX_ZKOOL_ACCOUNT) {
+      throw new Error(`ZKOOL_ACCOUNT must be a positive integer, got ${this.account}`);
+    }
     this.runner = opts.runner ?? defaultGraphqlRunner;
   }
 
   /** The wallet's own address, checked to be testnet before any payment. */
   async ownAddress(): Promise<string> {
-    const data = (await this.runner(this.url, `{ addressByAccount(idAccount: ${this.account}) { ua } }`)) as {
+    const data = (await this.runner(this.url, "query($account: Int!) { addressByAccount(idAccount: $account) { ua } }", {
+      account: this.account,
+    })) as {
       addressByAccount?: { ua?: string };
     };
     const ua = data?.addressByAccount?.ua;
@@ -64,13 +85,17 @@ export class ZkoolChainAdapter implements ChainAdapter {
       throw new Error("Amount must be positive");
     }
     await this.ownAddress();
-    await this.runner(this.url, `mutation { synchronize(idAccounts: [${this.account}], fast: false) }`);
-    const memo = (req.memo ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
-    const amount = req.amountZec.toFixed(8);
-    const data = (await this.runner(
-      this.url,
-      `mutation { pay(idAccount: ${this.account}, payment: { recipients: [{ address: "${req.recipient}", amount: ${amount}, memo: "${memo}" }], confirmations: 1 }) }`
-    )) as { pay?: string };
+    await this.runner(this.url, "mutation($accounts: [Int!]!) { synchronize(idAccounts: $accounts, fast: false) }", {
+      accounts: [this.account],
+    });
+    const payment = {
+      recipients: [{ address: req.recipient, amount: req.amountZec.toFixed(8), memo: req.memo ?? "" }],
+      confirmations: 1,
+    };
+    const data = (await this.runner(this.url, "mutation($account: Int!, $payment: Payment!) { pay(idAccount: $account, payment: $payment) }", {
+      account: this.account,
+      payment,
+    })) as { pay?: string };
     const txid = parseTxid(data?.pay);
     const viewKeyMaterial = `vk_testnet_${createHash("sha256").update(`${txid}|${req.recipient}`).digest("hex").slice(0, 32)}`;
     return { txid, amountZec: req.amountZec, recipient: req.recipient, memo: req.memo, viewKeyMaterial, mode: "live" };
